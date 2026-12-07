@@ -67,3 +67,7 @@ quarto render model_test.qmd -P config:demo --output model_test-demo.html
 ```
 
 The report refits only when the fingerprint of the config, the Stan data and the Stan code differs from that of the saved fit. Otherwise it reuses the saved draws. CmdStan's own output files (about 500 MB for the demonstration run) are not in the repository and are not needed to render. A refit of the demonstration run takes about 50 minutes on 8 cores.
+
+## Citation and license
+
+The contents of this repository are licensed under [CC BY 4.0](LICENSE). You may reuse and adapt them if you give appropriate credit: cite the paper above and this repository. [`CITATION.cff`](CITATION.cff) has the citation details, and GitHub's "Cite this repository" button formats them.

@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use or adapt this code, please cite the paper below and this repository."
+title: "Remote work and monitoring: a Bayesian mixture logit, tested on simulated data"
+type: software
+license: CC-BY-4.0
+repository-code: "https://github.com/GabrielLewis4/remote-work-and-monitoring-public"
+authors:
+  - family-names: Lewis
+    given-names: Gabriel
+    affiliation: "BI Norwegian Business School"
+preferred-citation:
+  type: unpublished
+  title: "Remote Working and Shirking in the Age of Digital Monitoring: Results from a Survey Experiment"
+  authors:
+    - family-names: Lewis
+      given-names: Gabriel
+      affiliation: "BI Norwegian Business School"
