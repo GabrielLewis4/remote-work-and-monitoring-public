@@ -1,5 +1,7 @@
 # Remote work and monitoring: a Bayesian mixture logit, tested on simulated data
 
+This repository shows how to fit a novel Bayesian mixture model that estimates respondents' willingness-to-pay for kinds of attributes at once; unlike most standard methods, it can handle skewed and multimodal distributions. 
+
 This repository is a companion to the paper *Remote Working and Shirking in the Age of Digital Monitoring: Results from a Survey Experiment* (Gabriel Lewis, BI Norwegian Business School). The paper estimates how much workers are willing to pay for remote work and how much they need to be paid to accept intensive digital monitoring (IDM). It also estimates how much these preferences vary across workers.
 
 The repository contains the paper's main model, a simulator that reproduces the survey design, and a fit to simulated data that checks the model recovers the parameters it was simulated from.
