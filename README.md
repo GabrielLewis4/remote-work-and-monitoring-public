@@ -18,21 +18,21 @@ The run uses 1,307 simulated respondents, half the real sample, and 11,161 choic
 
 ## The model
 
-Respondent $i = 1,\dots,n$ makes binary choices between two hypothetical jobs, A and B, in scenarios $j \in \mathcal J_i \subseteq \{1,\dots,9\}$. Let $y_{i,j} = 1$ if they choose Job A. Each job has an hourly wage $w$ and binary attributes:
+Respondent $i = 1,\dots,n$ makes binary choices between two hypothetical jobs, A and B, in scenarios $j \in \mathcal J_i \subseteq \lbrace 1,\dots,9 \rbrace$. Let $y_{i,j} = 1$ if they choose Job A. Each job has an hourly wage $w$ and binary attributes:
 - $x$, for remote work, IDM and their product;
 - $z$, for a union, an HR department and an employee resource group.
 
 Define $x_{i,j} := x^A_{i,j} - x^B_{i,j}$, $z_{i,j} := z^A_{i,j} - z^B_{i,j}$ and $\Phi(t) := (1+e^{-t})^{-1}$. Then
 
-$$
+```math
 \begin{aligned}
 \Pr(y_{i,j} = 1 \mid \beta_i, \lambda, \gamma) &= \Phi\big(x_{i,j}^\top \beta_i + z_{i,j}^\top \lambda + \gamma\,(\ln w^A_{i,j} - \ln w^B_{i,j})\big) \\
-\beta_i &\overset{iid}{\sim} \textstyle\sum_{m=1}^{M} \theta_m\, \mathcal N(\mu_m, \Sigma_m) \\
+\beta_i &\overset{iid}{\sim} \sum_{m=1}^{M} \theta_m\, \mathcal N(\mu_m, \Sigma_m) \\
 \Delta_i &:= \beta_i / \gamma
 \end{aligned}
-$$
+```
 
-Here $\Sigma_m := S_m R_m S_m^\top$ with $S_m := \operatorname{diag}(\sigma_m)$ and $R_m$ a correlation matrix. $\Delta_i$ is respondent $i$'s WTP for $x$, in log-wage units. The coefficients $\lambda$ on $z$ are common to all respondents.
+Here $\Sigma_m := S_m R_m S_m^\top$ with $S_m := \mathrm{diag}(\sigma_m)$ and $R_m$ a correlation matrix. $\Delta_i$ is respondent $i$'s WTP for $x$, in log-wage units. The coefficients $\lambda$ on $z$ are common to all respondents.
 
 The mixture of Gaussians allows the population of preferences to be skewed or multimodal. With $M = 6$, surplus components get small weights. Component labels are not identified, so the report summarises only quantities that do not depend on the labels: mean WTP, the sorted weights, and functions of the population distribution.
 
