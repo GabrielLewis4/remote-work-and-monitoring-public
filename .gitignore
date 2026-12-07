@@ -1,0 +1,18 @@
+# CmdStan output files are large and not needed to render (see README)
+Models/**/*.csv
+# Compiled Stan model
+stan/mix_logit
+# Quarto intermediates and other renders
+.quarto/
+*_files/
+*.rmarkdown
+model_test.html
+model_test-small.html
+Data/Simulated/sim_small_hyp_dat.csv
+Models/model_test_small/
+# R and OS clutter
+.Rproj.user
+.Rhistory
+.RData
+.Ruserdata
+.DS_Store

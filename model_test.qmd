@@ -1,0 +1,403 @@
+---
+title: "Mixture logit: test on simulated data"
+subtitle: "All data in this document are simulated"
+format:
+  html:
+    embed-resources: true
+    toc: true
+execute:
+  echo: false
+  warning: false
+  message: false
+params:
+  config: "small"
+---
+
+```{r}
+#| label: setup
+library(here)
+library(tidyverse)
+library(posterior)
+library(cmdstanr)
+library(knitr)
+source(here("R", "config.R"))
+source(here("R", "simulate_hyp_dat.R"))
+source(here("R", "make_stan_data.R"))
+source(here("R", "postprocess.R"))
+
+cfg <- get_config(params$config)
+priors <- PRIORS$test
+
+wtp_labels <- c(wtp_remote = "Remote", wtp_idm = "IDM", wtp_remote_idm = "Remote x IDM")
+
+# Summarise a vector of draws against a true value
+summ <- function(draws, true_value) {
+  tibble(truth = true_value,
+         post_mean = mean(draws),
+         q2.5 = quantile(draws, 0.025),
+         q97.5 = quantile(draws, 0.975),
+         covered = true_value >= q2.5 & true_value <= q97.5)
+}
+round_num <- \(df, digits = 3) mutate(df, across(where(is.numeric), \(x) round(x, digits)))
+```
+
+Config **`r cfg$name`**: `r cfg$n_resp` simulated respondents; mixture fitted with $M = `r cfg$M`$ components; `r cfg$chains` chains × (`r cfg$warmup` warmup + `r cfg$sampling` sampling). Render with `quarto render model_test.qmd -P config:demo --output model_test-demo.html` for the demonstration run (half the real sample size).
+
+## Model
+
+The model is `stan/mix_logit.stan`, the published model with its prior hyperparameters passed as data.
+
+Respondents $i = 1,\dots,n$; scenarios $j \in \mathcal J_i \subseteq \{1,\dots,9\}$, the scenarios $i$ answered; components $m = 1,\dots,M$. $y_{i,j} = 1$ if $i$ chooses Job A in scenario $j$. $\mathcal N(a, V)$ has mean $a$ and variance $V$.
+
+Each job's attributes are 0 or 1. For Job A, and likewise with superscript $B$ for Job B:
+
+$$
+\begin{aligned}
+x^A_{i,j} &:= \big(\text{remote}^A_{i,j},\ \text{IDM}^A_{i,j},\ \text{remote}^A_{i,j}\,\text{IDM}^A_{i,j}\big)^\top \\
+z^A_{i,j} &:= \big(\text{union}^A_{i,j},\ \text{HR}^A_{i,j},\ \text{ERG}^A_{i,j}\big)^\top \\
+u^A_{i,j} &:= x^{A\top}_{i,j} \beta_i + z^{A\top}_{i,j} \lambda + \gamma \ln w^A_{i,j}
+\end{aligned}
+$$
+
+With $x_{i,j} := x^A_{i,j} - x^B_{i,j}$, $z_{i,j} := z^A_{i,j} - z^B_{i,j}$, $\Phi(t) := (1+e^{-t})^{-1}$ and, as in the paper's appendix, $\Sigma_m := S_m R_m S_m^\top$ with $S_m := \operatorname{diag}(\sigma_m)$:
+
+$$
+\begin{aligned}
+u^A_{i,j} - u^B_{i,j} &= x_{i,j}^\top \beta_i + z_{i,j}^\top \lambda + \gamma\,(\ln w^A_{i,j} - \ln w^B_{i,j}) \\
+\Pr(y_{i,j} = 1 \mid \beta_i, \lambda, \gamma) &= \Phi\big(u^A_{i,j} - u^B_{i,j}\big) \\
+\beta_i &\overset{iid}{\sim} \textstyle\sum_{m=1}^{M} \theta_m\, \mathcal N(\mu_m, \Sigma_m) \\
+\Delta_i &= \beta_i / \gamma
+\end{aligned}
+$$
+
+$\Delta_i$ is respondent $i$'s WTP for (remote, IDM, remote × IDM) in log-wage units; $\lambda/\gamma$ is the common WTP for (union, HR, ERG).
+
+Priors, for $k = 1, 2, 3$:
+
+$$
+\begin{aligned}
+\gamma &\sim \mathcal N^+(0, \tau_\gamma^2) \\
+\lambda &\sim \mathcal N(0, \tau_\lambda^2 I) \\
+\mu_m &\sim \mathcal N(0, \tau_\mu^2 I) \\
+\ln \sigma_{m,k} &\sim \mathcal N(a_\sigma, b_\sigma^2), \quad \sigma_{m,k} > 0.001 \\
+R_m &\sim \text{LKJ}(\eta_R) \\
+\theta &\sim \text{Dirichlet}(\alpha_\theta, \dots, \alpha_\theta)
+\end{aligned}
+$$
+
+Stan names: $\beta_i$ = `beta1[i]`, $\lambda$ = `beta2`, $\theta$ = `pi`, $\sigma_m$ = `sigma[m]`, and $R_m = L_m L_m^\top$ with $L_m$ = `L_corr[m]`.
+
+```{r}
+#| label: priors
+tibble(
+  symbol = c("$\\tau_\\gamma$", "$\\tau_\\lambda$", "$\\tau_\\mu$", "$a_\\sigma$", "$b_\\sigma$",
+             "$\\eta_R$", "$\\alpha_\\theta$"),
+  stan_name = names(PRIORS$published),
+  published = unlist(PRIORS$published),
+  this_test = unlist(PRIORS$test)
+) |>
+  kable(caption = "Prior hyperparameters. The test widens the priors on gamma and lambda to cover plausible logit-scale magnitudes, and moves the prior on sigma toward smaller values (95% in [0.24, 2.5]) while keeping mass off near-zero SDs.")
+```
+
+## Simulated data
+
+The simulator (`R/simulate_hyp_dat.R`) reproduces the survey design and the columns of the paper's estimation data, `hyp_dat`.
+
+- Base log-wage $\omega_i$: log reported hourly pay if it lies in $[12.50, 200]$, else a draw from $\mathcal N(3.6, 0.49)$. A share of 0.75 report usable pay (placeholder).
+- Job log-wages $\ln w^A_{i,j}, \ln w^B_{i,j} \overset{iid}{\sim} \mathcal N(\omega_i, 0.0196)$, truncated to $[\ln 12.5, \ln 200]$, rounded to the cent.
+- Each binary attribute is 1 with probability $1/2$, independently.
+- 88.9% of respondents answer all 9 scenarios. The rest answer $\mathcal J_i = \{1, \dots, |\mathcal J_i|\}$ with $|\mathcal J_i| \sim \text{Uniform}\{1,\dots,8\}$.
+- Choices are drawn from the model above.
+
+```{r}
+#| label: simulate
+sim <- simulate_hyp_dat(n_resp = cfg$n_resp, seed = cfg$sim_seed)
+hyp_dat <- sim$data
+truth <- sim$truth
+dir.create(dirname(sim_data_path(cfg$name)), recursive = TRUE, showWarnings = FALSE)
+write_csv(hyp_dat, sim_data_path(cfg$name))
+```
+
+### True parameters
+
+$\gamma = `r truth$gamma`$ and $\lambda/\gamma = (`r paste(truth$wtp2, collapse = ", ")`)$ are placeholders. The true population of $\Delta_i$ is a 3-component mixture, specified in WTP units:
+
+```{r}
+#| label: truth
+mix <- truth$wtp_mix
+map_dfr(seq_along(mix$pi), \(m) tibble(
+  component = m,
+  weight = mix$pi[m],
+  quantity = wtp_labels,
+  mean = mix$mean[m, ],
+  sd = mix$sd[m, ]
+)) |>
+  pivot_wider(names_from = quantity, values_from = c(mean, sd), names_sep = ": ") |>
+  kable(caption = "True mixture components (WTP units). Within-component correlations are in default_truth().")
+```
+
+The mixture is tuned so that population aggregates are close to the published estimates:
+
+```{r}
+#| label: targets
+true_pop <- check_truth(truth$wtp_mix, n = 1e6)
+published <- c(wtp_remote = 0.16, wtp_idm = -0.19, wtp_remote_idm = -0.026,
+               pref_remote_vs_inperson = 0.72, pref_remote_idm_vs_inperson_noidm = 0.40)
+tibble(quantity = names(published),
+       published = published,
+       simulated_population = true_pop[names(published)]) |>
+  round_num() |>
+  kable()
+```
+
+### Data checks
+
+```{r}
+#| label: data-checks
+per_resp <- count(hyp_dat, analysis_id)
+tibble(
+  check = c("respondents", "choices", "mean choices per respondent",
+            "share answering all 9", "share choosing Job A",
+            "SD of lwage_diff (design: 0.198)",
+            "mean of locat_diff", "mean of monit_diff",
+            "share of identical-attribute scenarios"),
+  value = c(nrow(per_resp), nrow(hyp_dat), mean(per_resp$n),
+            mean(per_resp$n == 9), mean(hyp_dat$choice),
+            sd(hyp_dat$lwage_diff),
+            mean(hyp_dat$locat_diff), mean(hyp_dat$monit_diff),
+            mean(with(hyp_dat, locat_diff == 0 & monit_diff == 0 & union_diff == 0 &
+                        hr_diff == 0 & erg_diff == 0)))
+) |>
+  round_num() |>
+  kable()
+```
+
+## Fit
+
+The fit is saved in `Models/model_test_<config>/`, with the sampler's progress in `sampling.log`, and a fingerprint of everything it depends on: the config, the Stan data (simulated data and priors) and the Stan code. A render reuses the saved fit when the fingerprint matches and refits otherwise. Only population-level draws and respondent-level summaries are kept, so a reused fit needs no CmdStan output files.
+
+```{r}
+#| label: fit
+out_dir <- fit_dir(cfg$name)
+stan_file <- here("stan", "mix_logit.stan")
+stan_data <- make_stan_data(hyp_dat, priors = priors, M = cfg$M)
+fingerprint <- rlang::hash(list(cfg, stan_data, readLines(stan_file)))
+fp_file <- file.path(out_dir, "fingerprint.rds")
+reuse <- file.exists(fp_file) && identical(readRDS(fp_file), fingerprint)
+
+if (!reuse) {
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  # Remove this config's previous CmdStan CSVs (regenerated below)
+  unlink(list.files(out_dir, pattern = "\\.csv$", full.names = TRUE))
+
+  mod <- cmdstan_model(stan_file)
+  # Sampler progress goes to a log file, not into this document
+  log_con <- file(file.path(out_dir, "sampling.log"), open = "wt")
+  sink(log_con)
+  start <- Sys.time()
+  fit <- tryCatch(
+    mod$sample(
+      data = stan_data,
+      seed = cfg$stan_seed,
+      chains = cfg$chains,
+      parallel_chains = cfg$chains,
+      iter_warmup = cfg$warmup,
+      iter_sampling = cfg$sampling,
+      adapt_delta = cfg$adapt_delta,
+      refresh = 100,
+      show_exceptions = FALSE,
+      output_dir = out_dir
+    ),
+    finally = { sink(); close(log_con) }
+  )
+  run_time <- as.numeric(difftime(Sys.time(), start, units = "mins"))
+
+  saveRDS(as_draws_df(fit$draws(variables = POP_VARS)), file.path(out_dir, "pop_draws.rds"))
+  saveRDS(respondent_wtp(fit, resp_id_map(hyp_dat)), file.path(out_dir, "resp_wtp.rds"))
+  saveRDS(list(run_time_mins = run_time,
+               sampler = fit$diagnostic_summary(quiet = TRUE),
+               cmdstan_version = cmdstan_version()),
+          file.path(out_dir, "diagnostics.rds"))
+  saveRDS(fingerprint, fp_file)
+  rm(fit)
+}
+
+pop_draws <- readRDS(file.path(out_dir, "pop_draws.rds"))
+resp_wtp <- readRDS(file.path(out_dir, "resp_wtp.rds"))
+diag_info <- readRDS(file.path(out_dir, "diagnostics.rds"))
+d <- as_draws_rvars(pop_draws)
+```
+
+`r if (reuse) "Saved fit reused." else "Fitted in this render."` Sampling took `r round(diag_info$run_time_mins, 1)` minutes (CmdStan `r diag_info$cmdstan_version`, seed `r cfg$stan_seed`, `adapt_delta` = `r cfg$adapt_delta`).
+
+## Diagnostics
+
+```{r}
+#| label: sampler
+with(diag_info$sampler,
+     tibble(chain = seq_along(num_divergent),
+            divergent = num_divergent,
+            max_treedepth_hits = num_max_treedepth,
+            ebfmi = round(ebfmi, 2))) |>
+  kable(caption = "Per chain: divergent transitions, hits of the max tree depth, E-BFMI.")
+```
+
+Labels switch across chains, so R-hat and ESS are reported only for label-invariant quantities: $\gamma$ (`gamma`), $\lambda$ (`beta2`), $\lambda/\gamma$ (`wtp2`), mean WTP $\bar\beta/\gamma$ (`wtp_mean`) with $\bar\beta := \sum_m \theta_m \mu_m$ (Stan `beta1_mean`), and the weights $\theta_m$ sorted within each draw (`pi_sorted`).
+
+```{r}
+#| label: rhat
+invariant_draws(pop_draws) |>
+  summarise_draws("mean", "rhat", "ess_bulk", "ess_tail") |>
+  mutate(across(where(is.numeric), \(x) signif(x, 3))) |>
+  kable()
+```
+
+## Recovery
+
+True values of population estimands come from `check_truth()` with $10^6$ draws. The estimands are those of the paper's section "Quantifying heterogeneity"; a strong preference means $|\Delta| > 0.05$. Their posteriors come from simulating a pseudo-population of 2,000 for each of 1,000 posterior draws.
+
+```{r}
+#| label: recovery
+wtp_mean_draws <- draws_of(d$beta1_mean / d$gamma)
+wtp2_draws <- draws_of(d$beta2 / d$gamma)
+wtp2_names <- names(truth$wtp2)
+
+direct <- bind_rows(
+  summ(draws_of(d$gamma), truth$gamma) |> mutate(quantity = "gamma"),
+  map_dfr(1:3, \(k) summ(wtp2_draws[, k], truth$wtp2[k]) |>
+            mutate(quantity = paste("WTP", wtp2_names[k]))),
+  map_dfr(1:3, \(k) summ(wtp_mean_draws[, k], true_pop[[names(wtp_labels)[k]]]) |>
+            mutate(quantity = paste("Mean WTP", wtp_labels[k])))
+)
+
+pop_est <- simulate_pop_estimands(pop_draws, n_draws = 1000, pop_n = 2000, seed = 1)
+pop_names <- setdiff(names(true_pop), names(wtp_labels))
+pop_tab <- map_dfr(pop_names, \(q) summ(pop_est[[q]], true_pop[[q]]) |> mutate(quantity = q))
+
+recovery_tab <- bind_rows(direct, pop_tab) |> relocate(quantity) |> round_num()
+kable(recovery_tab, caption = "Truth vs posterior mean and 95% interval.")
+```
+
+`r sum(recovery_tab$covered)` of `r nrow(recovery_tab)` true values lie inside their 95% interval. The quantities are correlated, so this count is not a calibrated coverage test.
+
+### Mixture weights
+
+The truth has 3 components; the fit has `r cfg$M`. Weights are sorted within each draw. Surplus components should get small weights; several fitted components may represent one true component.
+
+```{r}
+#| label: weights
+true_pi <- sort(c(truth$wtp_mix$pi, rep(0, cfg$M - length(truth$wtp_mix$pi))), decreasing = TRUE)
+pi_s <- draws_of(sort_pi(d$pi))
+map_dfr(seq_len(cfg$M), \(m) summ(pi_s[, m], true_pi[m]) |> mutate(rank = m)) |>
+  relocate(rank) |>
+  # A true weight of 0 is outside every posterior interval by construction
+  mutate(covered = if_else(truth == 0, NA, covered)) |>
+  round_num() |>
+  kable()
+```
+
+### Population distribution of WTP
+
+Stan's `beta1_sim` is one draw $\beta^\ast \sim \sum_m \theta_m \mathcal N(\mu_m, \Sigma_m)$ per posterior draw, so the density of $\beta^\ast/\gamma$ over posterior draws is the posterior predictive population density of WTP.
+
+```{r}
+#| label: density
+#| fig-cap: "Population density of WTP (log-wage units), simulated data: true population vs posterior predictive."
+#| fig-width: 9
+#| fig-height: 3.2
+set.seed(2)
+true_draws <- draw_wtp(1e5, truth$wtp_mix)$wtp |>
+  as_tibble() |>
+  mutate(source = "True population")
+pred_draws <- draws_of(d$beta1_sim / d$gamma) |>
+  `colnames<-`(names(wtp_labels)) |>
+  as_tibble() |>
+  mutate(source = "Posterior predictive")
+
+bind_rows(true_draws, pred_draws) |>
+  pivot_longer(-source, names_to = "quantity", values_to = "wtp") |>
+  mutate(quantity = factor(wtp_labels[quantity], levels = wtp_labels),
+         source = factor(source, levels = c("True population", "Posterior predictive"))) |>
+  ggplot(aes(x = wtp, colour = source, linetype = source)) +
+  geom_vline(xintercept = 0, colour = "#d9d9d9", linewidth = 0.4) +
+  geom_density(linewidth = 0.7, bw = 0.03) +
+  facet_wrap(~quantity, scales = "free_y") +
+  coord_cartesian(xlim = c(-1.2, 1.2)) +
+  scale_colour_manual(values = c("True population" = "#257de0",
+                                 "Posterior predictive" = "#f47230")) +
+  scale_linetype_manual(values = c("True population" = "solid",
+                                   "Posterior predictive" = "22")) +
+  labs(x = "WTP (log-wage units)", y = NULL, colour = NULL, linetype = NULL) +
+  theme_minimal(base_size = 11) +
+  theme(legend.position = "top",
+        panel.grid.minor = element_blank(),
+        panel.grid.major.y = element_blank(),
+        axis.text.y = element_blank())
+```
+
+### Joint population distribution of WTP for remote work and IDM
+
+This is the paper's main figure, drawn for the true population and for the estimate. Shading marks highest-density regions (HDRs), the smallest regions holding 25%, 50%, 75% and 95% of the population, from a kernel density estimate (`ks::kde`, which the paper used through the `eks` package). With $\hat f$ the estimated density of a sample, grid point $g$ gets $h(g) := \Pr\{\hat f(X) \ge \hat f(g)\}$, so the boundary of the $p$ HDR is the contour $h = p$ in either panel. Both panels use the same number of draws, so their kernel estimates are equally smooth.
+
+```{r}
+#| label: joint-density
+#| fig-cap: "Joint population density of WTP for remote work and IDM, simulated data, shaded by highest-density region. Left: true population. Right: posterior predictive estimate. Red circle: mean; red cross: coordinate-wise median."
+#| fig-width: 10
+#| fig-height: 5.2
+panel_levels <- c("True population", "Estimated (posterior predictive)")
+set.seed(4)
+joint_draws <- list(
+  draw_wtp(nrow(pred_draws), truth$wtp_mix)$wtp[, 1:2],
+  as.matrix(pred_draws[, c("wtp_remote", "wtp_idm")])
+) |>
+  set_names(panel_levels)
+
+hdr_dat <- imap(joint_draws, \(xy, panel) hdr_grid(xy) |> mutate(panel = panel)) |>
+  list_rbind() |>
+  mutate(panel = factor(panel, levels = panel_levels))
+
+centre_dat <- imap(joint_draws, \(xy, panel) tibble(
+  panel = panel,
+  Statistic = c("Mean", "Median"),
+  wtp_remote = c(mean(xy[, 1]), median(xy[, 1])),
+  wtp_idm = c(mean(xy[, 2]), median(xy[, 2]))
+)) |>
+  list_rbind() |>
+  mutate(panel = factor(panel, levels = panel_levels))
+
+ggplot(hdr_dat, aes(x = x, y = y)) +
+  geom_contour_filled(aes(z = hdr), breaks = c(0, 0.25, 0.5, 0.75, 0.95), alpha = 0.75) +
+  scale_fill_viridis_d(labels = c("25%", "50%", "75%", "95%"), direction = -1,
+                       name = "Cumulative share") +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_point(data = centre_dat, aes(x = wtp_remote, y = wtp_idm, shape = Statistic),
+             size = 3, colour = "red", fill = "red", inherit.aes = FALSE) +
+  scale_shape_manual(values = c(Mean = 21, Median = 3)) +
+  facet_wrap(~panel) +
+  coord_cartesian(xlim = c(-0.5, 1), ylim = c(-1, 0.5)) +
+  scale_x_continuous(breaks = seq(-1, 1, 0.25)) +
+  scale_y_continuous(breaks = seq(-1, 1, 0.25)) +
+  labs(x = "WTP for remote work (log-wage units)", y = "WTP for IDM (log-wage units)") +
+  theme_minimal(base_size = 11) +
+  theme(aspect.ratio = 1, panel.grid.minor = element_blank())
+```
+
+### Respondent-level WTP
+
+Each respondent makes at most 9 binary choices, so posterior means of $\Delta_i$ shrink toward the population.
+
+```{r}
+#| label: respondents
+resp_truth <- truth$respondents |>
+  pivot_longer(starts_with("wtp_"), names_to = "quantity", values_to = "truth")
+resp_wtp |>
+  left_join(resp_truth, by = c("analysis_id", "quantity")) |>
+  group_by(quantity = factor(wtp_labels[quantity], levels = wtp_labels)) |>
+  summarise(cor_truth_postmean = cor(truth, post_mean),
+            sd_truth = sd(truth),
+            sd_postmean = sd(post_mean),
+            coverage_95 = mean(truth >= q2.5 & truth <= q97.5)) |>
+  round_num() |>
+  kable()
+```
