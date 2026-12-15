@@ -10,7 +10,7 @@ The repository contains the paper's main model, a simulator that reproduces the 
 
 ## Results of the demonstration run
 
-The rendered report is [`model_test-demo.html`](model_test-demo.html). GitHub shows HTML as source, so download it and open it in a browser.
+The rendered report is [`model_test-demo.html`](model_test-demo.html). It's also available at <https://gabriellewis4.github.io/remote-work-and-monitoring-public/>.
 
 The run uses 1,307 simulated respondents, half the real sample, and 11,161 choices. It fits a 6-component mixture to a population that has 3 components, with 8 chains of 1,000 warmup and 1,500 sampling iterations. Sampling took 50 minutes.
 
